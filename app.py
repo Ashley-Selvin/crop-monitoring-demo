@@ -1,7 +1,7 @@
 import streamlit as st
 from PIL import Image
 import numpy as np
-import cv2
+from scipy.ndimage import gaussian_filter
 import matplotlib.pyplot as plt
 
 # ─────────────────────────────────────────────
@@ -26,8 +26,7 @@ st.markdown("""
 
   .header-wrap {
       border-bottom: 1px solid #2a3a2b;
-      padding-bottom: 1.25rem;
-      margin-bottom: 2rem;
+      padding-bottom: 1.25rem; margin-bottom: 2rem;
   }
   .header-wrap h1 {
       font-size: 1.9rem; font-weight: 600; color: #c8f0ca;
@@ -89,17 +88,15 @@ st.markdown("""
 
 
 # ─────────────────────────────────────────────
-# Lightweight demo classifier (no torch/torchvision)
-# Uses green-channel dominance + texture variance
-# as a proxy for crop health. Deterministic.
+# Classifier — pure numpy + Pillow, zero heavy deps
 # ─────────────────────────────────────────────
 def classify_image(img_np: np.ndarray):
-    img_small = cv2.resize(img_np, (64, 64)).astype(np.float32)
-    r, g, b = img_small[:,:,0], img_small[:,:,1], img_small[:,:,2]
+    small = np.array(Image.fromarray(img_np).resize((64, 64)), dtype=np.float32)
+    r, g, b = small[:, :, 0], small[:, :, 1], small[:, :, 2]
 
     green_ratio = float(g.mean()) / (float(r.mean()) + float(b.mean()) + 1e-8)
 
-    gray = cv2.cvtColor(img_small.astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    gray = 0.299 * r + 0.587 * g + 0.114 * b
     texture_var = float(np.var(gray)) / 1000.0
 
     health_score = green_ratio * 0.6 + (1.0 / (1.0 + texture_var)) * 0.4
@@ -117,12 +114,20 @@ def classify_image(img_np: np.ndarray):
 
 
 def build_heatmap(img_np: np.ndarray) -> np.ndarray:
-    gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    sx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=5)
-    sy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=5)
-    mag = np.sqrt(sx**2 + sy**2)
-    mag = cv2.GaussianBlur(mag, (31, 31), 0)
-    return (mag - mag.min()) / (mag.max() - mag.min() + 1e-8)
+    """
+    Edge-magnitude heatmap — numpy gradient + scipy gaussian.
+    No cv2 required; works on Python 3.14+.
+    """
+    gray = (0.299 * img_np[:, :, 0] +
+            0.587 * img_np[:, :, 1] +
+            0.114 * img_np[:, :, 2]).astype(np.float32)
+
+    gy, gx = np.gradient(gray)
+    magnitude = np.sqrt(gx ** 2 + gy ** 2)
+    blurred = gaussian_filter(magnitude, sigma=8)
+
+    mn, mx = blurred.min(), blurred.max()
+    return (blurred - mn) / (mx - mn + 1e-8)
 
 
 # ─────────────────────────────────────────────
